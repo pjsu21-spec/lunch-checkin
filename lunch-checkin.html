@@ -1575,7 +1575,7 @@ function renderAdminMenu(){
   const f = d => { const o = new Date(d+'T00:00:00'); return (o.getMonth()+1)+'/'+o.getDate()+'('+['일','월','화','수','목','금','토'][o.getDay()]+')'; };
   if(!w) return '<div class="card"><p class="muted-text">불러오는 중…</p></div>';
   const rows = week.map(d => { const m = (w.days||{})[d] || {}; return `<div class="menu-edit-day">
-      <div class="menu-edit-date">${f(d)}${d===todayStr()?' <span class="menu-today">오늘</span>':''}</div>
+      <div class="menu-edit-date">${f(d)}${d===todayStr()?' <span class="menu-today">오늘</span>':''}${(m.lunch||m.dinner) ? `<button class="link-btn small" style="display:block;margin-top:4px;" onclick="clearAdminMenuDay('${d}')">비우기</button>` : ''}</div>
       <div class="menu-edit-fields">
         <label>중식<textarea rows="7" data-menu-date="${d}" data-meal="lunch" placeholder="한 줄에 메뉴 하나" oninput="state.adminMenuDirty=true">${esc(m.lunch||'')}</textarea></label>
         <label>석식<textarea rows="2" data-menu-date="${d}" data-meal="dinner" placeholder="(선택)" oninput="state.adminMenuDirty=true">${esc(m.dinner||'')}</textarea></label>
@@ -1597,9 +1597,50 @@ function renderAdminMenu(){
         <div class="menu-img-status" id="menu-img-status">${state.adminMenuImgMsg || ''}</div>
         ${state.adminMenuImg && state.adminMenuImg.mon === mon ? `<img src="${state.adminMenuImg.img}" alt="올린 식단표">` : ''}
       </div>
+      ${w.hasImg && !(state.adminMenuImg && state.adminMenuImg.mon === mon) ? `<div class="menu-img-saved" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-4px 0 12px;font-size:13px;">
+        <span class="muted-text" style="margin:0;">저장된 원본 이미지 있음 (직원 화면 '원본 보기')</span>
+        <button class="link-btn small" onclick="toggleAdminMenuImg('${mon}')">보기</button>
+        <button class="link-btn small" style="color:var(--danger,#c0392b);" onclick="deleteAdminMenuImg('${mon}')">이미지 삭제</button>
+        <span class="muted-text" style="margin:0;">· 새 이미지를 올리면 바뀌어요</span>
+        <div id="admin-menu-img-${mon}" style="flex-basis:100%;"></div></div>` : ''}
       ${rows}
-      <div style="display:flex;gap:8px;margin-top:12px;"><button class="btn btn-primary" onclick="saveAdminMenu()">저장</button>${w.updatedAt ? `<span class="muted-text" style="margin:auto 0;">마지막 저장: ${new Date(w.updatedAt).toLocaleString('ko-KR')}</span>` : ''}</div>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;"><button class="btn btn-primary" onclick="saveAdminMenu()">저장</button>${(Object.keys(w.days || {}).length || w.hasImg) ? `<button class="btn" style="color:var(--danger,#c0392b);" onclick="deleteAdminMenuWeek('${mon}')">이 주 식단표 삭제</button>` : ''}${w.updatedAt ? `<span class="muted-text" style="margin:auto 0;">마지막 저장: ${new Date(w.updatedAt).toLocaleString('ko-KR')}</span>` : ''}</div>
     </div>`;
+}
+// 고치기: 칸을 고친 뒤 [저장] / 날짜 비우기 / 원본 이미지 보기·삭제 / 그 주 식단표 전체 삭제
+function clearAdminMenuDay(d){
+  document.querySelectorAll(`textarea[data-menu-date="${d}"]`).forEach(t => { t.value = ''; });
+  state.adminMenuDirty = true;
+  toast('비웠어요 — [저장]을 눌러야 반영돼요');
+}
+async function toggleAdminMenuImg(mon){
+  const box = document.getElementById('admin-menu-img-'+mon); if(!box) return;
+  if(box.innerHTML.trim()){ box.innerHTML = ''; return; }
+  box.innerHTML = '<p class="muted-text">불러오는 중…</p>';
+  if(!state.menuImgCache[mon]){ const v = await Store.get('menuimg:'+mon); state.menuImgCache[mon] = v && v.img ? v.img : ''; }
+  box.innerHTML = state.menuImgCache[mon] ? `<img src="${state.menuImgCache[mon]}" alt="저장된 식단표" style="max-width:100%;border-radius:8px;margin-top:6px;">` : '<p class="muted-text">원본 이미지가 없어요</p>';
+}
+async function deleteAdminMenuImg(mon){
+  if(!confirm('저장된 원본 식단표 이미지를 지울까요? (메뉴 글자는 그대로 남아요)')) return;
+  const ok = await Store.delete('menuimg:'+mon);
+  if(!ok){ toast('지우지 못했어요. 인터넷 연결을 확인해주세요', true); return; }
+  const w = state.menuCache[mon] || { days:{} };
+  const val = Object.assign({}, w, { hasImg: false, updatedAt: Date.now(), updatedBy: '관리자' });
+  await Store.set('menu:'+mon, val);
+  state.menuCache[mon] = val; delete state.menuImgCache[mon];
+  toast('원본 이미지를 지웠어요');
+  render();
+}
+async function deleteAdminMenuWeek(mon){
+  const f = d => { const o = new Date(d+'T00:00:00'); return (o.getMonth()+1)+'/'+o.getDate(); };
+  if(!confirm(`${f(mon)} 주 식단표(메뉴와 원본 이미지)를 모두 지울까요?\n지운 뒤에는 되돌릴 수 없어요.`)) return;
+  const a = await Store.delete('menu:'+mon), b = await Store.delete('menuimg:'+mon);
+  if(!a || !b){ toast('지우지 못했어요. 인터넷 연결을 확인해주세요', true); return; }
+  state.menuCache[mon] = { days:{} }; delete state.menuImgCache[mon];
+  if(state.adminMenuImg && state.adminMenuImg.mon === mon){ state.adminMenuImg = null; state.adminMenuImgMsg = ''; }
+  state.adminMenuDirty = false;
+  toast('이 주 식단표를 지웠어요');
+  render();
 }
 async function shiftAdminMenuWeek(n){
   if(state.adminMenuDirty && !confirm('저장하지 않은 식단표가 있어요. 그래도 다른 주로 갈까요?')) return;
