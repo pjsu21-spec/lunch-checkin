@@ -196,6 +196,11 @@ textarea{resize:vertical;min-height:84px;}
 .menu-meal-lbl.dn{color:var(--slate);background:var(--slate-tint);}
 .menu-none{color:var(--text-tertiary);}
 .menu-edit-day{display:flex;gap:10px;padding:10px 0;border-top:1px solid var(--border);}
+.menu-img-box{border:2px dashed var(--border);border-radius:12px;padding:14px;margin:0 0 12px;text-align:center;font-size:14px;color:var(--text-sub,#666);cursor:pointer;outline:none;}
+.menu-img-box:focus{border-color:var(--primary,#e01f2e);}
+.menu-img-box img{max-width:100%;border-radius:8px;margin-top:10px;display:block;}
+.menu-img-status{font-size:13px;margin-top:8px;text-align:left;line-height:1.5;}
+.menu-img-view img{width:100%;border-radius:10px;display:block;}
 .menu-edit-date{flex:0 0 70px;font-weight:800;font-size:13.5px;padding-top:4px;}
 .menu-edit-fields{flex:1;display:flex;flex-direction:column;gap:6px;}
 .menu-edit-fields label{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--text-secondary);font-weight:700;}
@@ -518,6 +523,9 @@ let state = {
   settlementLoading: false,
   menuCache:{},          // { 월요일: {days:{…}} } 식단표
   menuWeek: null,        // 식단표 탭에서 보는 주(그 주의 아무 날짜)
+  menuImgCache:{},       // { 월요일: 이미지 dataURL } 업체 식단표 원본
+  adminMenuImg: null,    // 관리자가 막 올린(저장 전) 식단표 이미지 { mon, img }
+  adminMenuImgMsg: '',
   adminMenuWeek: todayStr(),
   adminMenuDirty: false,
 };
@@ -816,7 +824,7 @@ function renderMenuTab(){
         <button class="icon-btn" onclick="shiftMenuWeek(1)">›</button>
       </div>
     </div>
-    ${w ? (any ? `<div class="menu-week">${rows}</div><p class="muted-text">날짜를 누르면 그날 중식 체크 화면으로 이동해요.</p>` : '<div class="card"><p class="muted-text" style="margin:0;">이 주에 등록된 식단표가 없어요. 식단표는 관리자가 올려요.</p></div>') : '<div class="card"><p class="muted-text" style="margin:0;">불러오는 중…</p></div>'}`;
+    ${w ? (any ? `<div class="menu-week">${rows}</div><p class="muted-text">날짜를 누르면 그날 중식 체크 화면으로 이동해요.</p>${w.hasImg ? `<div class="card menu-img-view"><button class="btn" onclick="showMenuImg('${mon}')">업체 식단표 원본 보기</button><div id="menu-img-view-${mon}" style="margin-top:10px;"></div></div>` : ''}` : '<div class="card"><p class="muted-text" style="margin:0;">이 주에 등록된 식단표가 없어요. 식단표는 관리자가 올려요.</p></div>') : '<div class="card"><p class="muted-text" style="margin:0;">불러오는 중…</p></div>'}`;
 }
 
 /* ----- 오늘 탭 ----- */
@@ -1450,7 +1458,118 @@ async function switchAdminTab(tab){
     await loadSettlementMonth(state.settlementMonth);
   }
 }
-// 관리자 식단표: 한 주씩 날짜마다 중식 · 석식 메뉴 (한 줄에 하나) — 업체 식단표 올리는 방식은 정해지면 추가
+// ── 업체 식단표 이미지 → 중식 메뉴 (관리자) ──
+//  업체가 주는 주간 식단표(월~금 5칸, 위에 요일·날짜, 아래 중식 칸) 이미지를 붙여넣으면 글자를 읽어(Tesseract) 날짜별 중식 칸에 채움.
+//  손글씨체·작은 글씨는 틀릴 수 있어 채운 뒤 관리자가 고쳐서 저장. 이미지도 함께 저장해 직원이 원본을 볼 수 있음. 석식은 건드리지 않음.
+async function showMenuImg(mon){
+  const box = document.getElementById('menu-img-view-'+mon); if(!box) return;
+  if(box.innerHTML.trim()){ box.innerHTML = ''; return; }
+  if(!state.menuImgCache[mon]){ box.innerHTML = '<p class="muted-text">불러오는 중…</p>'; const v = await Store.get('menuimg:'+mon); state.menuImgCache[mon] = v && v.img ? v.img : ''; }
+  box.innerHTML = state.menuImgCache[mon] ? `<img src="${state.menuImgCache[mon]}" alt="업체 식단표">` : '<p class="muted-text">원본 이미지가 없어요</p>';
+}
+function menuImgMsg(t, bad){ state.adminMenuImgMsg = t ? `<span style="color:${bad ? 'var(--danger,#c0392b)' : 'inherit'}">${t}</span>` : ''; const el = document.getElementById('menu-img-status'); if(el) el.innerHTML = state.adminMenuImgMsg; }
+function menuImgPick(inp){ const f = inp.files && inp.files[0]; inp.value = ''; if(f) menuImgImport(f); }
+document.addEventListener('paste', e => {
+  if(!state.adminUnlocked || state.adminTab !== 'menu') return;
+  const f = [...((e.clipboardData && e.clipboardData.files) || [])].find(x => /^image\//.test(x.type || ''));
+  if(!f) return;
+  e.preventDefault(); menuImgImport(f);
+});
+let menuOcrWorker = null;
+async function menuOcrLoad(){
+  if(!window.Tesseract) await new Promise((ok, bad) => { const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js'; sc.onload = ok; sc.onerror = () => bad(new Error('글자 읽기 도구를 불러오지 못했어요 (인터넷 연결 확인)')); document.head.appendChild(sc); });
+  if(!menuOcrWorker) menuOcrWorker = await Tesseract.createWorker('kor');
+  return menuOcrWorker;
+}
+// 읽은 줄 다듬기: 잡음 줄 빼고, 손글씨체에서 자주 틀리는 끝말 고침
+function menuCleanLines(text){
+  const fix = [[/튀짐$/, '튀김'], [/복음$/, '볶음'], [/(조|소)님$|소림$/, '조림'], [/무짐$/, '무침'], [/강점$/, '강정'], [/오물렛/, '오믈렛'], [/셀러드$/, '샐러드'], [/찌게$/, '찌개']];
+  return String(text || '').split(/\r?\n/).map(l => l.replace(/[^\uAC00-\uD7A3A-Za-z0-9*/()&+· ]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[\d\s]+|[\d\s]+$/g, '').trim())
+    .filter(l => (l.match(/[\uAC00-\uD7A3]/g) || []).length >= 2)
+    .map(l => { l = l.replace(/\s/g, ''); fix.forEach(([a, b]) => { l = l.replace(a, b); }); return l; });
+}
+// 자주 나오는 메뉴 이름 (글자 인식 오타를 가장 가까운 이름으로 고침). 관리자가 저장한 중식 메뉴는 'menu-vocab'에 쌓여 다음부터 같이 씀
+const MENU_VOCAB_SEED = ['쌀밥','잡곡밥','현미밥','흑미밥','배추김치','깍두기','백김치','총각김치','열무김치','석박지','단무지무침','김치찌개','된장찌개','순두부찌개','부대찌개','돈육고추장찌개','미역국','된장국','북어국','유부장국','어묵국','콩나물국','소고기무국','감자국','김치순두부국','청국장','불고기','불향불고기','제육볶음','돈육강정','수제돈육강정','닭갈비','춘천닭갈비','닭볶음탕','찜닭','매운등뼈찜','갈비찜','고등어구이','삼치구이','백조기구이','생선까스','생선까스*타르소스','돈까스','치킨까스','덴뿌라새우튀김','새우튀김','왕만두튀김','군만두','야채카레','카레라이스','짜장','감자조림','알감자조림','메추리알조림','꽈리메추리알조림','감자채볶음','어묵볶음','고추장어묵볶음','소고기당면볶음','잡채','햄볶음','브로컬리햄볶음','소시지야채볶음','볼케이노어묵바볶음','직화그릴산적구이','계란말이','계란찜','치즈오믈렛','두부조림','톳두부무침','톳나물/초장','건파래쪽파무침','콩나물무침','시금치나물','숙주나물','오이무침','도토리묵무침','과일샐러드','양배추샐러드','고구마마카로니샐러드','마카로니샐러드','감자샐러드','탄산음료','요구르트','식혜','과일'];
+function menuEdit(a, b){ a = [...a]; b = [...b]; const m = a.length, n = b.length; if(!m) return n; if(!n) return m; let prev = Array.from({ length: n + 1 }, (_, j) => j); for(let i = 1; i <= m; i++){ const cur = [i]; for(let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; } return prev[n]; }
+function menuFixByVocab(line, vocab){
+  if(vocab.includes(line)) return line;
+  let best = null, bd = 99;
+  vocab.forEach(v => { if(Math.abs([...v].length - [...line].length) > 2) return; const d = menuEdit(line, v); if(d < bd){ bd = d; best = v; } });
+  const lim = Math.max(1, Math.floor([...line].length * 0.3));   // 글자 수의 30%까지 틀린 것만 고침 (5글자 1개, 7글자 2개)
+  return best && bd <= lim ? best : line;
+}
+async function menuVocabGet(){ try{ const v = await Store.get('menu-vocab'); return [...new Set(MENU_VOCAB_SEED.concat(Array.isArray(v) ? v : []))]; }catch(e){ return MENU_VOCAB_SEED.slice(); } }
+async function menuVocabLearn(days){
+  try{
+    const add = []; Object.values(days || {}).forEach(d => String((d && d.lunch) || '').split('\n').map(x => x.trim()).filter(x => x && x.length <= 30).forEach(x => add.push(x)));
+    if(!add.length) return;
+    const cur = await Store.get('menu-vocab'), list = Array.isArray(cur) ? cur : [];
+    const next = [...new Set(list.concat(add))].slice(-800);
+    if(next.length !== list.length) await Store.set('menu-vocab', next);
+  }catch(e){ /* 사전은 부가 기능 */ }
+}
+async function menuImgImport(file){
+  try{
+    menuImgMsg('이미지를 읽는 중… (처음 한 번은 글자 읽기 도구를 받느라 30초 정도 걸려요)');
+    const url = URL.createObjectURL(file), img = new Image(); img.src = url; await img.decode(); URL.revokeObjectURL(url);
+    const W = img.naturalWidth, H = img.naturalHeight;
+    // 저장용으로 줄인 사본 (긴 변 1600px, JPEG)
+    const sc = Math.min(1, 1600 / Math.max(W, H)), cv = document.createElement('canvas'); cv.width = Math.round(W * sc); cv.height = Math.round(H * sc);
+    const g0 = cv.getContext('2d'); g0.fillStyle = '#fff'; g0.fillRect(0, 0, cv.width, cv.height); g0.drawImage(img, 0, 0, cv.width, cv.height);
+    const stored = cv.toDataURL('image/jpeg', 0.85);
+    const w = await menuOcrLoad();
+    // 칸 나누기 (업체 주간 식단표 양식 기준 비율): 왼쪽 '중식' 글자 칸 다음부터 오른쪽 끝까지 5칸, 위 요일·날짜 / 아래 중식
+    const X0 = 0.095, X1 = 0.985, HY0 = 0.19, HY1 = 0.295, LY0 = 0.29, LY1 = 0.745;
+    // 칸을 잘라 키우고 흑백으로 (색 배경·손글씨체에서 인식이 더 잘 됨)
+    const crop = async (x0, y0, x1, y1, k, bw) => { const c = document.createElement('canvas'); c.width = Math.round((x1 - x0) * W * k); c.height = Math.round((y1 - y0) * H * k); const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, x0 * W, y0 * H, (x1 - x0) * W, (y1 - y0) * H, 0, 0, c.width, c.height);
+      if(bw){ const d = g.getImageData(0, 0, c.width, c.height), p = d.data; for(let j = 0; j < p.length; j += 4){ const v = (0.299 * p[j] + 0.587 * p[j + 1] + 0.114 * p[j + 2]) < 190 ? 0 : 255; p[j] = p[j + 1] = p[j + 2] = v; } g.putImageData(d, 0, 0); }   // 흑백은 메뉴 칸만 (날짜 칸은 색 그대로가 더 잘 읽힘)
+      return (await w.recognize(c)).data.text; };
+    const k = Math.max(2, Math.min(4, 2400 / W));
+    const colW = (X1 - X0) / 5, dates = [], menus = [];
+    for(let i = 0; i < 5; i++){
+      menuImgMsg(`이미지를 읽는 중… ${i + 1}/5칸`);
+      const hx = await crop(X0 + colW * i, HY0, X0 + colW * (i + 1), HY1, k);
+      const m = /(\d{1,2})\s*월\s*(\d{1,2})\s*일/.exec(hx.replace(/\s+/g, ' '));
+      dates.push(m ? [Number(m[1]), Number(m[2])] : null);
+      menus.push(menuCleanLines(await crop(X0 + colW * i, LY0, X0 + colW * (i + 1), LY1, k, true)));
+    }
+    // 날짜: 읽은 날짜 중 하나로 그 주 월요일을 정함 (못 읽으면 지금 보고 있는 주)
+    let mon = weekMonday(state.adminMenuWeek);
+    const firstIdx = dates.findIndex(Boolean);
+    if(firstIdx >= 0){
+      const base = new Date(state.adminMenuWeek + 'T00:00:00'); let best = null;
+      [base.getFullYear() - 1, base.getFullYear(), base.getFullYear() + 1].forEach(y => { const d = new Date(y, dates[firstIdx][0] - 1, dates[firstIdx][1] - firstIdx); if(!best || Math.abs(d - base) < Math.abs(best - base)) best = d; });
+      const key = best.getFullYear() + '-' + String(best.getMonth() + 1).padStart(2, '0') + '-' + String(best.getDate()).padStart(2, '0');
+      mon = weekMonday(key);
+    }
+    // 메뉴 이름 사전으로 오타 고치기
+    { const vocab = await menuVocabGet(); let fixed = 0; menus.forEach((m, i) => { menus[i] = m.map(l => { const f = menuFixByVocab(l, vocab); if(f !== l) fixed++; return f; }); }); state.menuFixCount = fixed; }
+    const readDates = dates.filter(Boolean).length;
+    if(!menus.some(m => m.length)){ menuImgMsg('메뉴 글자를 찾지 못했어요. 업체 식단표 이미지(월~금 표)가 맞는지 확인하고, 메뉴는 아래 칸에 직접 적어 주세요.', true); return; }
+    // 다른 주면 그 주로 이동
+    if(mon !== weekMonday(state.adminMenuWeek)){
+      if(state.adminMenuDirty && !confirm('저장하지 않은 식단표가 있어요. 이미지의 주로 이동할까요?')) return;
+      state.adminMenuDirty = false; state.adminMenuWeek = mon;
+      try{ await loadMenuWeek(mon, true); }catch(e){}
+    }
+    const week = getWeekDates(mon);
+    state.adminMenuImg = { mon, img: stored };
+    render();
+    const filled = [];
+    for(let i = 0; i < 5; i++){
+      const t = document.querySelector(`textarea[data-menu-date="${week[i]}"][data-meal="lunch"]`);
+      if(!t || !menus[i].length) continue;
+      if(t.value.trim() && t.value.trim() !== menus[i].join('\n') && !confirm(`${week[i]} 중식에 이미 적힌 메뉴가 있어요. 이미지에서 읽은 메뉴로 바꿀까요?`)) continue;
+      t.value = menus[i].join('\n'); filled.push(i);
+    }
+    state.adminMenuDirty = true;
+    const f = d => { const o = new Date(d + 'T00:00:00'); return (o.getMonth() + 1) + '/' + o.getDate(); };
+    menuImgMsg(`<b>${f(week[0])} ~ ${f(week[4])}</b> 중식 ${filled.length}일을 채웠어요${state.menuFixCount ? ` (자주 나오는 메뉴 이름으로 ${state.menuFixCount}곳 고침)` : ''}${readDates < 5 ? ` (날짜를 읽은 칸 ${readDates}/5 — 날짜가 맞는지 확인)` : ''}. 손글씨체·작은 글씨는 틀릴 수 있으니 <b>아래 이미지와 대조해 고친 뒤 [저장]</b>을 눌러 주세요. 이미지도 함께 저장돼 직원이 원본을 볼 수 있어요.`);
+  }catch(e){ console.error(e); menuImgMsg('이미지를 읽지 못했어요: ' + (e.message || e), true); }
+}
+window.menuCleanLines = menuCleanLines;
+
+// 관리자 식단표: 한 주씩 날짜마다 중식 · 석식 메뉴 (한 줄에 하나) — 업체 식단표 이미지 붙여넣기로 중식 자동 채움
 function renderAdminMenu(){
   const week = getWeekDates(state.adminMenuWeek), mon = week[0], w = state.menuCache[mon];
   const f = d => { const o = new Date(d+'T00:00:00'); return (o.getMonth()+1)+'/'+o.getDate()+'('+['일','월','화','수','목','금','토'][o.getDay()]+')'; };
@@ -1458,7 +1577,7 @@ function renderAdminMenu(){
   const rows = week.map(d => { const m = (w.days||{})[d] || {}; return `<div class="menu-edit-day">
       <div class="menu-edit-date">${f(d)}${d===todayStr()?' <span class="menu-today">오늘</span>':''}</div>
       <div class="menu-edit-fields">
-        <label>중식<textarea rows="3" data-menu-date="${d}" data-meal="lunch" placeholder="한 줄에 메뉴 하나" oninput="state.adminMenuDirty=true">${esc(m.lunch||'')}</textarea></label>
+        <label>중식<textarea rows="7" data-menu-date="${d}" data-meal="lunch" placeholder="한 줄에 메뉴 하나" oninput="state.adminMenuDirty=true">${esc(m.lunch||'')}</textarea></label>
         <label>석식<textarea rows="2" data-menu-date="${d}" data-meal="dinner" placeholder="(선택)" oninput="state.adminMenuDirty=true">${esc(m.dinner||'')}</textarea></label>
       </div></div>`; }).join('');
   return `
@@ -1472,6 +1591,12 @@ function renderAdminMenu(){
     <div class="card">
       <h2 class="section-title">${icon('menu')} 식단표 올리기</h2>
       <p class="desc-text">날짜마다 메뉴를 한 줄에 하나씩 적고 저장하면, 직원 화면의 '오늘의 메뉴'와 '식단표' 탭에 나와요. 비워 두면 그날은 메뉴 없음으로 보여요.</p>
+      <div class="menu-img-box" id="menu-img-drop" tabindex="0" onclick="document.getElementById('menu-img-file').click()">
+        <b>업체 식단표 이미지 올리기</b><br>이미지를 복사한 뒤 이 화면에서 <b>Ctrl+V</b> (또는 여기를 눌러 파일 선택) — 날짜·요일 칸을 읽어 <b>중식</b>에 채워요
+        <input type="file" id="menu-img-file" accept="image/*" style="display:none" onchange="menuImgPick(this)" onclick="event.stopPropagation()">
+        <div class="menu-img-status" id="menu-img-status">${state.adminMenuImgMsg || ''}</div>
+        ${state.adminMenuImg && state.adminMenuImg.mon === mon ? `<img src="${state.adminMenuImg.img}" alt="올린 식단표">` : ''}
+      </div>
       ${rows}
       <div style="display:flex;gap:8px;margin-top:12px;"><button class="btn btn-primary" onclick="saveAdminMenu()">저장</button>${w.updatedAt ? `<span class="muted-text" style="margin:auto 0;">마지막 저장: ${new Date(w.updatedAt).toLocaleString('ko-KR')}</span>` : ''}</div>
     </div>`;
@@ -1489,10 +1614,16 @@ async function saveAdminMenu(){
     if(!v) return;
     (days[d] = days[d] || {})[t.dataset.meal] = v;
   });
-  const val = { days, updatedAt: Date.now(), updatedBy: '관리자' };
+  const val = { days, updatedAt: Date.now(), updatedBy: '관리자', hasImg: !!((state.menuCache[mon] || {}).hasImg) };
+  if(state.adminMenuImg && state.adminMenuImg.mon === mon){
+    const okImg = await Store.set('menuimg:'+mon, { img: state.adminMenuImg.img, at: Date.now() });
+    if(!okImg){ toast('식단표 이미지를 저장하지 못했어요. 인터넷 연결을 확인해주세요', true); return; }
+    val.hasImg = true; state.menuImgCache[mon] = state.adminMenuImg.img; state.adminMenuImg = null; state.adminMenuImgMsg = '';
+  }
   const ok = await Store.set('menu:'+mon, val);
   if(!ok){ toast('저장하지 못했어요. 인터넷 연결을 확인해주세요', true); return; }
   state.menuCache[mon] = val; state.adminMenuDirty = false;
+  menuVocabLearn(days);   // 고쳐서 저장한 메뉴 이름을 다음 글자 인식 때 씀
   toast('식단표를 저장했어요');
   render();
 }
