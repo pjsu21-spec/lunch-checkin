@@ -1549,7 +1549,7 @@ async function switchAdminTab(tab){
 }
 // ── 업체 식단표 이미지 → 중식 메뉴 (관리자) ──
 //  업체가 주는 주간 식단표(월~금 5칸, 위에 요일·날짜, 아래 중식 칸) 이미지를 붙여넣으면 글자를 읽어(Tesseract) 날짜별 중식 칸에 채움.
-//  손글씨체·작은 글씨는 틀릴 수 있어 채운 뒤 관리자가 고쳐서 저장. 이미지도 함께 저장해 직원이 원본을 볼 수 있음. 석식은 건드리지 않음.
+//  손글씨체·작은 글씨는 틀릴 수 있어 채운 뒤 관리자가 수정해서 저장. 이미지도 함께 저장해 직원이 원본을 볼 수 있음. 석식은 건드리지 않음.
 async function showMenuImg(mon){
   const box = document.getElementById('menu-img-view-'+mon); if(!box) return;
   if(box.innerHTML.trim()){ box.innerHTML = ''; return; }
@@ -1631,7 +1631,7 @@ async function menuImgImport(file){
       const key = best.getFullYear() + '-' + String(best.getMonth() + 1).padStart(2, '0') + '-' + String(best.getDate()).padStart(2, '0');
       mon = weekMonday(key);
     }
-    // 메뉴 이름 사전으로 오타 고치기
+    // 메뉴 이름 사전으로 오타 수정
     { const vocab = await menuVocabGet(); let fixed = 0; menus.forEach((m, i) => { menus[i] = m.map(l => { const f = menuFixByVocab(l, vocab); if(f !== l) fixed++; return f; }); }); state.menuFixCount = fixed; }
     const readDates = dates.filter(Boolean).length;
     if(!menus.some(m => m.length)){ menuImgMsg('메뉴 글자를 찾지 못했어요. 업체 식단표 이미지(월~금 표)가 맞는지 확인하고, 메뉴는 아래 칸에 직접 적어 주세요.', true); return; }
@@ -1653,7 +1653,7 @@ async function menuImgImport(file){
     }
     state.adminMenuDirty = true;
     const f = d => { const o = new Date(d + 'T00:00:00'); return (o.getMonth() + 1) + '/' + o.getDate(); };
-    menuImgMsg(`<b>${f(week[0])} ~ ${f(week[4])}</b> 중식 ${filled.length}일을 채웠어요${state.menuFixCount ? ` (자주 나오는 메뉴 이름으로 ${state.menuFixCount}곳 고침)` : ''}${readDates < 5 ? ` (날짜를 읽은 칸 ${readDates}/5 — 날짜가 맞는지 확인)` : ''}. 손글씨체·작은 글씨는 틀릴 수 있으니 <b>아래 이미지와 대조해 고친 뒤 [저장]</b>을 눌러 주세요. 이미지도 함께 저장돼 직원이 원본을 볼 수 있어요.`);
+    menuImgMsg(`<b>${f(week[0])} ~ ${f(week[4])}</b> 중식 ${filled.length}일을 채웠어요${state.menuFixCount ? ` (자주 나오는 메뉴 이름으로 ${state.menuFixCount}곳 고침)` : ''}${readDates < 5 ? ` (날짜를 읽은 칸 ${readDates}/5 — 날짜가 맞는지 확인)` : ''}. 손글씨체·작은 글씨는 틀릴 수 있으니 <b>아래 이미지와 대조해 수정한 뒤 [저장]</b>을 눌러 주세요. 이미지도 함께 저장돼 직원이 원본을 볼 수 있어요.`);
   }catch(e){ console.error(e); menuImgMsg('이미지를 읽지 못했어요: ' + (e.message || e), true); }
 }
 window.menuCleanLines = menuCleanLines;
@@ -1696,7 +1696,7 @@ function renderAdminMenu(){
       <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;"><button class="btn btn-primary" onclick="saveAdminMenu()">저장</button>${(Object.keys(w.days || {}).length || w.hasImg) ? `<button class="btn" style="color:var(--danger,#c0392b);" onclick="deleteAdminMenuWeek('${mon}')">이 주 식단표 삭제</button>` : ''}${w.updatedAt ? `<span class="muted-text" style="margin:auto 0;">마지막 저장: ${new Date(w.updatedAt).toLocaleString('ko-KR')}</span>` : ''}</div>
     </div>`;
 }
-// 고치기: 칸을 고친 뒤 [저장] / 날짜 비우기 / 원본 이미지 보기·삭제 / 그 주 식단표 전체 삭제
+// 수정: 칸을 수정한 뒤 [저장] / 날짜 비우기 / 원본 이미지 보기·삭제 / 그 주 식단표 전체 삭제
 function clearAdminMenuDay(d){
   document.querySelectorAll(`textarea[data-menu-date="${d}"]`).forEach(t => { t.value = ''; });
   state.adminMenuDirty = true;
@@ -1710,25 +1710,25 @@ async function toggleAdminMenuImg(mon){
   box.innerHTML = state.menuImgCache[mon] ? `<img src="${state.menuImgCache[mon]}" alt="저장된 식단표" style="max-width:100%;border-radius:8px;margin-top:6px;">` : '<p class="muted-text">원본 이미지가 없어요</p>';
 }
 async function deleteAdminMenuImg(mon){
-  if(!confirm('저장된 원본 식단표 이미지를 지울까요? (메뉴 글자는 그대로 남아요)')) return;
+  if(!confirm('저장된 원본 식단표 이미지를 삭제할까요? (메뉴 글자는 그대로 남아요)')) return;
   const ok = await Store.delete('menuimg:'+mon);
-  if(!ok){ toast('지우지 못했어요. 인터넷 연결을 확인해주세요', true); return; }
+  if(!ok){ toast('삭제하지 못했어요. 인터넷 연결을 확인해주세요', true); return; }
   const w = state.menuCache[mon] || { days:{} };
   const val = Object.assign({}, w, { hasImg: false, updatedAt: Date.now(), updatedBy: '관리자' });
   await Store.set('menu:'+mon, val);
   state.menuCache[mon] = val; delete state.menuImgCache[mon];
-  toast('원본 이미지를 지웠어요');
+  toast('원본 이미지를 삭제했어요');
   render();
 }
 async function deleteAdminMenuWeek(mon){
   const f = d => { const o = new Date(d+'T00:00:00'); return (o.getMonth()+1)+'/'+o.getDate(); };
-  if(!confirm(`${f(mon)} 주 식단표(메뉴와 원본 이미지)를 모두 지울까요?\n지운 뒤에는 되돌릴 수 없어요.`)) return;
+  if(!confirm(`${f(mon)} 주 식단표(메뉴와 원본 이미지)를 모두 삭제할까요?\n삭제한 뒤에는 되돌릴 수 없어요.`)) return;
   const a = await Store.delete('menu:'+mon), b = await Store.delete('menuimg:'+mon);
-  if(!a || !b){ toast('지우지 못했어요. 인터넷 연결을 확인해주세요', true); return; }
+  if(!a || !b){ toast('삭제하지 못했어요. 인터넷 연결을 확인해주세요', true); return; }
   state.menuCache[mon] = { days:{} }; delete state.menuImgCache[mon];
   if(state.adminMenuImg && state.adminMenuImg.mon === mon){ state.adminMenuImg = null; state.adminMenuImgMsg = ''; }
   state.adminMenuDirty = false;
-  toast('이 주 식단표를 지웠어요');
+  toast('이 주 식단표를 삭제했어요');
   render();
 }
 async function shiftAdminMenuWeek(n){
@@ -1753,7 +1753,7 @@ async function saveAdminMenu(){
   const ok = await Store.set('menu:'+mon, val);
   if(!ok){ toast('저장하지 못했어요. 인터넷 연결을 확인해주세요', true); return; }
   state.menuCache[mon] = val; state.adminMenuDirty = false;
-  menuVocabLearn(days);   // 고쳐서 저장한 메뉴 이름을 다음 글자 인식 때 씀
+  menuVocabLearn(days);   // 수정해서 저장한 메뉴 이름을 다음 글자 인식 때 씀
   toast('식단표를 저장했어요');
   render();
 }
