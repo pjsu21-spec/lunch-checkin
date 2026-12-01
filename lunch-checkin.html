@@ -92,6 +92,7 @@ body{background:var(--bg);}
   justify-content:center;gap:6px;transition:transform .12s ease,opacity .12s ease;padding:0 16px;}
 .btn:active{transform:scale(.97);}
 .btn.full{width:100%;}
+.btn .icon{width:18px;height:18px;margin-right:6px;}
 .btn.small{min-height:40px;font-size:13.5px;padding:0 12px;}
 .btn-primary{background:var(--vine);color:#fff;}
 .btn-outline{background:var(--surface);border:1.5px solid var(--border);color:var(--text);}
@@ -1420,7 +1421,7 @@ function renderMore(){
     </div>
     <button class="btn btn-outline full" onclick="switchIdentity()" style="margin-bottom:10px;">다른 사람으로 전환하기</button>
     <button class="btn btn-outline full" onclick="goAdminPin()">${icon('lock')} 관리자 로그인</button>
-    <p class="footer-note">다름달음 식사취합 · 테스트 버전</p>
+    <p class="footer-note">다름달음 식사취합</p>
   `;
 }
 
