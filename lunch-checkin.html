@@ -339,11 +339,25 @@ const SUPABASE_URL = 'https://rsgbqlrxtexknhsvkroc.supabase.co';
 const SUPABASE_ANON_KEY = 'sb_publishable_Es6Y1pOe1friYzEnvT0iSw_gqQQvFvJ';
 let sbClient = null;
 let __sbSetupError = '';
+// 2026-12: 통합 시스템 계정으로만 사용 — 통합 시스템 홈의 식사취합 타일이 주소 끝에 #t=로그인세션 을 붙여 엶
+const LUNCH_TOKEN_KEY = 'lunch_appToken';
+const INTEGRATED_URL = 'https://order.dareumdaleum.com/';
+let lunchToken = '';
+try{
+  const m = /[#&]t=([A-Za-z0-9._-]{16,})/.exec(location.hash || '');
+  if(m){ localStorage.setItem(LUNCH_TOKEN_KEY, m[1]); try{ history.replaceState(null, '', location.pathname + location.search); }catch(e){} }
+  lunchToken = localStorage.getItem(LUNCH_TOKEN_KEY) || '';
+}catch(e){}
+function sbMakeClient(tok){
+  const opt = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
+  if(tok) opt.global = { headers: { 'x-app-token': tok } };
+  return window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, opt);
+}
 if(typeof window.supabase === 'undefined'){
   __sbSetupError = 'Supabase 라이브러리를 불러오지 못했어요. 인터넷 연결을 확인하거나, 네트워크(회사 방화벽 등)에서 cdn.jsdelivr.net 접속이 막혀있지 않은지 확인해주세요.';
 }else{
   try{
-    sbClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    sbClient = sbMakeClient(lunchToken);
   }catch(e){
     __sbSetupError = 'Supabase 클라이언트 생성에 실패했어요: ' + (e && e.message ? e.message : String(e));
   }
@@ -430,6 +444,50 @@ function getWeekDates(dateStr){
   return result;
 }
 
+/* ----------------------- 통합 시스템 로그인 ----------------------- */
+const isAuthErr = err => !!err && (err.code === 'PT401' || /login required|JWT|401/i.test(String(err.message || '')));
+function lunchAuthLost(){
+  if(state.view === 'login') return;
+  try{ localStorage.removeItem(LUNCH_TOKEN_KEY); }catch(e){}
+  lunchToken = ''; state.me = null; state.view = 'login'; render();
+}
+function renderLoginRequired(){
+  return `
+  <div class="identity-screen">
+    <div class="identity-header">
+      <div class="brand-mark">${ICONS.brand}</div>
+      <h1>다름달음 식사취합</h1>
+      <p class="sub">통합 시스템 계정으로만 쓸 수 있어요</p>
+    </div>
+    <div class="card" style="text-align:center;line-height:1.6;">
+      <p style="margin:0 0 12px;">통합 시스템에 로그인한 뒤<br><b>홈 화면의 [식사취합]</b>을 눌러 열어 주세요.</p>
+      <a class="btn btn-primary full" href="${INTEGRATED_URL}" style="text-decoration:none;">통합 시스템 열기</a>
+      <p class="empty-hint" style="padding:10px 0 0;">계정이 없으면 관리자에게 요청해 주세요.</p>
+    </div>
+  </div>`;
+}
+const lunchNorm = v => String(v || '').replace(/\s+/g, '').toLowerCase();
+// 내 계정과 연결된 직원 (없으면 이름이 같은 사람이 한 명뿐일 때 자동 연결)
+async function lunchLinkSelf(){
+  const me = state.me; if(!me) return null;
+  let e = state.employees.find(x => x.userId === me.id && x.active !== false);
+  if(e) return e;
+  const c = state.employees.filter(x => x.active !== false && !x.userId && lunchNorm(x.name) && lunchNorm(x.name) === lunchNorm(me.name));
+  if(c.length !== 1) return null;
+  return await lunchLinkEmp(c[0].id, me.id);
+}
+// 직원 ↔ 계정 연결 저장 (서버의 최신 명단에 그 사람만 바꿔 씀). userId 가 '' 이면 연결 해제
+async function lunchLinkEmp(empId, userId){
+  const { ok, updated } = await mergeUpdate('employees', [], fresh => (fresh || []).map(x => {
+    if(userId && x.userId === userId && x.id !== empId){ const y = { ...x }; delete y.userId; return y; }   // 한 계정은 한 사람에게만
+    if(x.id !== empId) return x;
+    const y = { ...x }; if(userId) y.userId = userId; else delete y.userId; return y;
+  }));
+  if(!ok) return null;
+  state.employees = updated;
+  return state.employees.find(x => x.id === empId) || null;
+}
+
 /* ----------------------- 저장소 래퍼 (Supabase + 로컬 개인정보) ----------------------- */
 const Store = {
   async get(key, shared=true){
@@ -441,7 +499,7 @@ const Store = {
     }
     try{
       const { data, error } = await withTimeout(sbClient.from('lunch_app_data').select('value').eq('key', key).maybeSingle());
-      if(error){ console.error('supabase get error', key, error); return null; }
+      if(error){ console.error('supabase get error', key, error); if(isAuthErr(error)) lunchAuthLost(); return null; }
       return data ? data.value : null;
     }catch(e){ console.error('supabase get error', key, e); return null; }
   },
@@ -451,7 +509,7 @@ const Store = {
     }
     try{
       const { error } = await withTimeout(sbClient.from('lunch_app_data').upsert({ key, value, updated_at: new Date().toISOString() }));
-      if(error){ console.error('supabase set error', key, error); return false; }
+      if(error){ console.error('supabase set error', key, error); if(isAuthErr(error)) lunchAuthLost(); return false; }
       return true;
     }catch(e){ console.error('supabase set error', key, e); return false; }
   },
@@ -541,6 +599,20 @@ async function init(){
     document.getElementById('app').innerHTML = '<div class="loading-screen"><p>Supabase 설정이 필요해요.<br>코드 상단의 SUPABASE_URL과 SUPABASE_ANON_KEY를<br>본인 프로젝트 값으로 바꿔주세요.</p></div>';
     return;
   }
+  // 통합 시스템 로그인 확인 (쓰는 동안 로그인 기간도 늘어남)
+  state.me = null;
+  if(lunchToken){
+    try{
+      const { data, error } = await withTimeout(sbClient.rpc('app_me', { p_token: lunchToken }));
+      if(!error && data && data.id != null) state.me = { id: String(data.id), name: String(data.display_name || data.username || ''), dept: String(data.department || '') };
+      else if(!error){ try{ localStorage.removeItem(LUNCH_TOKEN_KEY); }catch(e){} lunchToken = ''; sbClient = sbMakeClient(''); }   // 만료·꺼진 계정
+    }catch(e){ console.error('login check', e); }
+  }
+  if(!state.me){
+    let required = false;   // 서버에 '로그인 필요' 표시(lunch_login_required)가 있을 때만 막음 — SQL 실행 전에는 예전처럼
+    try{ const { data, error } = await withTimeout(sbClient.rpc('lunch_login_required')); required = !error && data === true; }catch(e){ required = false; }
+    if(required){ state.view = 'login'; render(); return; }
+  }
   try{
     const [employees, settings, myProfile, recurring] = await Promise.all([
       Store.get('employees'),
@@ -553,8 +625,15 @@ async function init(){
     if(!settings) await Store.set('settings', state.settings);
     state.recurringPatterns = recurring || {};
     state.myProfile = myProfile;
+    if(state.view === 'login') return;
+    // 통합 시스템 계정과 연결된 직원이면 열 때마다 내 이름으로 (다른 사람으로 전환해 체크한 뒤 다시 열어도 본인으로)
+    if(state.me){
+      const mine = await lunchLinkSelf();
+      if(mine){ state.myProfile = { employeeId: mine.id, name: mine.name }; await Store.set('myProfile', state.myProfile, false); }
+      else if(myProfile && !state.employees.some(x => x.userId === state.me.id)) state.myProfile = null;   // 아직 연결 전: 이름을 골라 연결
+    }
 
-    if(myProfile && state.employees.some(e=>e.id===myProfile.employeeId && e.active!==false)){
+    if(state.myProfile && state.employees.some(e=>e.id===state.myProfile.employeeId && e.active!==false)){
       state.view='employee';
     }else{
       state.view='identity';
@@ -633,6 +712,7 @@ function render(){
   const app = document.getElementById('app');
   let html='';
   if(state.view==='loading') html = renderLoading();
+  else if(state.view==='login') html = renderLoginRequired();
   else if(state.view==='identity') html = renderIdentity();
   else if(state.view==='adminPin') html = renderAdminPin();
   else if(state.view==='employee') html = renderEmployeeShell();
@@ -673,7 +753,7 @@ function renderIdentity(){
     <div class="identity-header">
       <div class="brand-mark">${ICONS.brand}</div>
       <h1>다름달음 식사취합</h1>
-      <p class="sub">이름을 검색해주세요</p>
+      <p class="sub">${state.me && !state.employees.some(x => x.userId === state.me.id) ? `<b>${esc(state.me.name)}</b> 님, 명단에서 본인 이름을 골라 주세요 (통합 시스템 계정과 연결돼요)` : '이름을 검색해주세요'}</p>
     </div>
     <input id="identity-search" type="text" placeholder="이름 검색" oninput="filterIdentityResults(this.value)" />
     <div class="identity-list" id="identity-results">
@@ -701,8 +781,14 @@ function filterIdentityResults(val){
     </button>`).join('') : '<p class="empty-hint">일치하는 이름이 없어요</p>';
 }
 async function selectIdentity(empId){
-  const emp = state.employees.find(e=>e.id===empId);
+  let emp = state.employees.find(e=>e.id===empId);
   if(!emp) return;
+  if(state.me && !state.employees.some(x => x.userId === state.me.id) && !emp.userId){
+    if(confirm(`${emp.name} 님을 내 통합 시스템 계정(${state.me.name})과 연결할까요?\n다음부터 열면 자동으로 이 이름이 선택돼요.`)){
+      const linked = await lunchLinkEmp(emp.id, state.me.id);
+      if(linked) emp = linked; else toast('연결하지 못했어요. 다시 시도해주세요', true);
+    }
+  }
   state.myProfile = {employeeId:emp.id, name:emp.name};
   await Store.set('myProfile', state.myProfile, false);
   state.view='employee';
@@ -1418,6 +1504,7 @@ function renderMore(){
       <span class="avatar-circle lg">${esc((name||'?').slice(0,1))}</span>
       <div class="profile-name">${esc(name||'')}</div>
       <div class="profile-dept">${esc(dept)}</div>
+      ${state.me ? `<div class="profile-dept" style="margin-top:4px;">통합 시스템 계정 · ${esc(state.me.name)}${emp && emp.userId === state.me.id ? '' : ' (다른 사람으로 전환한 상태)'}</div>` : ''}
     </div>
     <button class="btn btn-outline full" onclick="switchIdentity()" style="margin-bottom:10px;">다른 사람으로 전환하기</button>
     <button class="btn btn-outline full" onclick="goAdminPin()">${icon('lock')} 관리자 로그인</button>
@@ -1455,6 +1542,7 @@ async function switchAdminTab(tab){
   state.adminTab=tab;
   render();
   if(tab==='menu'){ try{ await loadMenuWeek(state.adminMenuWeek, true); }catch(e){} render(); }
+  if(tab==='roster' && !state.lunchUsers) loadLunchUsers();
   if(tab==='settlement' && !state.settlementRows && !state.settlementLoading){
     await loadSettlementMonth(state.settlementMonth);
   }
@@ -2099,20 +2187,49 @@ function renderEmployeeEditForm(){
       <div class="editor-header"><span><b>${esc(emp.name)}</b> 정보 수정</span> <button class="icon-btn" onclick="closeEditEmployee()">${icon('x')}</button></div>
       <label>이름</label><input id="edit-emp-name" type="text" value="${esc(emp.name)}" />
       <label>부서</label><input id="edit-emp-dept" type="text" value="${esc(emp.dept||'')}" />
+      <label>통합 시스템 계정</label>
+      <select id="edit-emp-user"><option value="">연결 안 함 (계정 없음)</option>${(state.lunchUsers || []).map(u => { const other = state.employees.find(x => x.userId === u.id && x.id !== emp.id); return `<option value="${esc(u.id)}" ${emp.userId === u.id ? 'selected' : ''}>${esc(u.name)}${u.dept ? ' · ' + esc(u.dept) : ''}${other ? ' (지금 ' + esc(other.name) + ')' : ''}</option>`; }).join('')}${emp.userId && !(state.lunchUsers || []).some(u => u.id === emp.userId) ? `<option value="${esc(emp.userId)}" selected>(목록에 없는 계정)</option>` : ''}</select>
       <div class="btn-row">
         <button class="btn btn-outline" onclick="toggleEmployeeActive('${emp.id}')">${emp.active===false?'재직으로 전환':'퇴사 처리'}</button>
       </div>
       <button class="btn btn-primary full" onclick="submitEditEmployee()">저장</button>
     </div>`;
 }
+// 통합 시스템 계정 목록 (연결용)
+async function loadLunchUsers(){
+  if(!lunchToken){ state.lunchUsers = []; return; }
+  try{
+    const { data, error } = await withTimeout(sbClient.rpc('lunch_users', { p_token: lunchToken }));
+    state.lunchUsers = !error && Array.isArray(data) ? data.map(u => ({ id: String(u.id), name: String(u.name || ''), dept: String(u.dept || '') })) : [];
+  }catch(e){ state.lunchUsers = []; }
+  if(state.view === 'admin' && state.adminTab === 'roster') render();
+}
+const lunchUserName = id => { const u = (state.lunchUsers || []).find(x => x.id === id); return u ? u.name : ''; };
+// 이름으로 자동 연결: 아직 연결 안 된 재직 직원 중 이름이 같은 계정이 딱 한 명인 경우만
+async function autoLinkByName(){
+  const users = state.lunchUsers || [];
+  if(!users.length){ toast('통합 시스템 계정 목록을 불러오지 못했어요', true); return; }
+  const used = new Set(state.employees.map(e => e.userId).filter(Boolean));
+  const pairs = [];
+  state.employees.filter(e => e.active !== false && !e.userId).forEach(e => {
+    const c = users.filter(u => !used.has(u.id) && lunchNorm(u.name) === lunchNorm(e.name));
+    const same = state.employees.filter(x => x.active !== false && !x.userId && lunchNorm(x.name) === lunchNorm(e.name));
+    if(c.length === 1 && same.length === 1){ pairs.push([e.id, c[0].id]); used.add(c[0].id); }
+  });
+  if(!pairs.length){ toast('새로 연결할 사람이 없어요'); return; }
+  const map = new Map(pairs);
+  const { ok, updated } = await mergeUpdate('employees', [], fresh => (fresh || []).map(x => map.has(x.id) && !x.userId ? { ...x, userId: map.get(x.id) } : x));
+  if(ok){ state.employees = updated; render(); toast(`${pairs.length}명을 계정과 연결했어요`); } else toast('저장하지 못했어요', true);
+}
 function renderAdminRoster(){
   const list = [...state.employees].sort((a,b)=>a.name.localeCompare(b.name,'ko'));
+  const nLinked = state.employees.filter(e => e.active !== false && e.userId).length, nActive = state.employees.filter(e => e.active !== false).length;
   const rows = list.map(e=>`
     <div class="roster-row" data-name="${esc(e.name.toLowerCase())}">
       <span class="avatar-circle sm">${esc(e.name.slice(0,1))}</span>
       <div class="roster-row-info">
         <div class="roster-row-name">${esc(e.name)}</div>
-        <div class="roster-row-dept">${esc(e.dept||'부서 미지정')}</div>
+        <div class="roster-row-dept">${esc(e.dept||'부서 미지정')} · ${e.userId ? `<span style="color:var(--vine-dark);">계정 ${esc(lunchUserName(e.userId) || '연결됨')}</span>` : '<span style="color:var(--text-tertiary);">계정 없음</span>'}</div>
       </div>
       <span class="active-badge ${e.active===false?'inactive':''}">${e.active===false?'퇴사':'재직'}</span>
       <button class="icon-btn" onclick="openEditEmployee('${e.id}')">${icon('pencil')}</button>
@@ -2135,6 +2252,10 @@ function renderAdminRoster(){
   const editHtml = state.editingEmpId ? renderEmployeeEditForm() : '';
 
   return `
+    <div class="card" style="padding:12px 14px;">
+      <div class="desc-text" style="margin:0 0 8px;">통합 시스템 계정 연결: 재직 ${nActive}명 중 <b>${nLinked}명</b> 연결됨. 계정이 연결된 사람은 통합 시스템에서 열면 자동으로 본인 이름이 선택돼요. 계정이 없는 사람은 다른 직원이 '다른 사람으로 전환하기'로 체크해 주세요.</div>
+      <button class="btn btn-outline full small" onclick="autoLinkByName()" ${state.lunchUsers ? '' : 'disabled'}>${state.lunchUsers ? '이름이 같은 계정과 자동 연결' : '계정 목록 불러오는 중…'}</button>
+    </div>
     <input id="roster-search" type="text" placeholder="이름 검색" />
     <div class="btn-row">
       <button class="btn btn-outline" onclick="toggleAddEmployee()">${icon('plus')} 직원 추가</button>
@@ -2180,8 +2301,13 @@ function closeEditEmployee(){ state.editingEmpId=null; render(); }
 async function submitEditEmployee(){
   const name = document.getElementById('edit-emp-name').value.trim();
   const dept = document.getElementById('edit-emp-dept').value.trim();
+  const usel = document.getElementById('edit-emp-user'), uid = usel ? usel.value : null;
   if(!name){ toast('이름을 입력해주세요', true); return; }
-  state.employees = state.employees.map(e=> e.id===state.editingEmpId ? {...e, name, dept} : e);
+  state.employees = state.employees.map(e=> {
+    if(uid && e.userId === uid && e.id !== state.editingEmpId){ const y = {...e}; delete y.userId; return y; }   // 한 계정은 한 사람에게만
+    if(e.id !== state.editingEmpId) return e;
+    const y = {...e, name, dept}; if(uid != null){ if(uid) y.userId = uid; else delete y.userId; } return y;
+  });
   state.editingEmpId=null;
   render();
   await Store.set('employees', state.employees);
